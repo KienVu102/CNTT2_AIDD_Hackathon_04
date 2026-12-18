@@ -12,9 +12,11 @@ import com.booknest.repository.MemberRepository;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.List;
+import java.util.Locale;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class LoanService {
@@ -61,7 +63,7 @@ public class LoanService {
     return memberRepository.findAllByOrderByIdAsc();
   }
 
-  public List<Loan> listLoans(String statusFilter, String keywordFilter) {
+  public List<Loan> listLoans(String statusFilter, String keywordFilter, String memberIdFilter) {
     LoanStatus status = null;
     if (statusFilter != null && !statusFilter.isEmpty()) {
       try {
@@ -71,17 +73,58 @@ public class LoanService {
       }
     }
 
+    Long memberId = memberIdFilter == null ? null : parseMemberId(memberIdFilter);
+    String keyword = keywordFilter == null ? "" : keywordFilter.strip().toLowerCase(Locale.ROOT);
+
     List<Loan> loans = loanRepository.findAllByOrderByIdAsc();
     if (status != null) {
       final LoanStatus targetStatus = status;
       loans = loans.stream().filter(l -> l.getStatus() == targetStatus).toList();
     }
-    if (keywordFilter != null && !keywordFilter.isEmpty()) {
+    if (!keyword.isEmpty()) {
       loans = loans.stream()
-          .filter(l -> l.getBook().getTitle().contains(keywordFilter))
+          .filter(l -> l.getBook().getTitle().toLowerCase(Locale.ROOT).contains(keyword))
           .toList();
     }
+    if (memberId != null) {
+      loans = loans.stream().filter(l -> l.getMember().getId().equals(memberId)).toList();
+    }
     return loans;
+  }
+
+  private Long parseMemberId(String raw) {
+    long id = 0;
+    try {
+      if (raw.matches("\\d+")) id = Long.parseLong(raw);
+    } catch (NumberFormatException ignored) {
+      // too large: rejected below
+    }
+    if (id <= 0) throw new ApiException(HttpStatus.BAD_REQUEST, "memberId must be a positive integer");
+    if (!memberRepository.existsById(id)) throw new ApiException(HttpStatus.NOT_FOUND, "Member not found");
+    return id;
+  }
+
+  private Loan findLoan(Long id) {
+    return loanRepository.findById(id)
+        .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Loan not found"));
+  }
+
+  private void requireStatus(Loan loan, LoanStatus expected) {
+    if (loan.getStatus() != expected) {
+      throw new ApiException(HttpStatus.CONFLICT, "Loan must be " + expected);
+    }
+  }
+
+  @Transactional
+  public Loan pickUp(Long id) {
+    Loan loan = findLoan(id);
+    requireStatus(loan, LoanStatus.RESERVED);
+    LocalDate today = getToday();
+    if (today.isBefore(loan.getBorrowDate()) || today.isAfter(loan.getBorrowDate().plusDays(2))) {
+      throw new ApiException(HttpStatus.CONFLICT, "Pick-up is allowed from borrowDate to borrowDate + 2");
+    }
+    loan.setStatus(LoanStatus.BORROWED);
+    return loanRepository.save(loan);
   }
 
   public Loan createLoan(CreateLoanRequest request) {
