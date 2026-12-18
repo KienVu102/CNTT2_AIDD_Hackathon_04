@@ -14,7 +14,9 @@
 Ghi đường dẫn các tệp quy ước dự án, đặc tả và kế hoạch trong repository (giảng viên chấm trực tiếp trên các tệp này). Ghi rõ tệp và mục chứa quyết định của bạn về trường hợp trả sách bị hỏng nhẹ (mục 4.3):
 
 ```text
-(Ghi tại đây)
+Quy ước: AGENTS.md
+Đặc tả: docs/spec.md (sách hỏng nhẹ: mục "Quy tắc tự quyết")
+Kế hoạch: docs/plan.md
 ```
 
 ---
@@ -32,6 +34,8 @@ Ghi đầu vào và kết quả chạy thật: ca thành công và ca lỗi (VD:
 ```
 
 ---
+
+Nạp lại init.sql, chạy Backend, rồi `node scripts/evidence.mjs 4.1` (tương tự 4.2, 4.3).
 
 ## 3. Bằng chứng chạy thật – mục 4.2 (Gia hạn và lịch sử)
 
@@ -65,9 +69,9 @@ Ghi các ca: trả đúng hạn (cộng điểm), trả trễ 1–3 ngày, trả
 
 | STT | Đoạn mã lỗi | Hậu quả khi chạy thật (ví dụ bằng dữ liệu mẫu) | Cách sửa đúng |
 |---|---|---|---|
-| 1 | | | |
-| 2 | | | |
-| 3 | | | |
+| 1 | `if (usedDays + extraDays >= MEMBER_RENEWAL_DAY_QUOTA)` | Đúng 10 ngày bị chặn: #9 đã gia hạn 7 ngày, gia hạn #10 thêm 3 ngày nhận 409 dù hợp lệ. | Đổi `>=` thành `>`. |
+| 2 | `loan.setDueDate(newDueDate); ... log.setOldDueDate(loan.getDueDate());` | Lịch sử ghi hạn cũ bằng hạn mới: #5 thêm 3 ngày ghi 12-27 → 12-27, đúng phải là 12-24 → 12-27. | Lưu `oldDueDate` trước khi đổi và dùng `log.setOldDueDate(oldDueDate)`. |
+| 3 | `renewLoan`: sau `findLoan(loanId)` không kiểm `loan.getStatus()` | Phiếu RESERVED #1 (cũng như RETURNED, CANCELLED) vẫn gia hạn được và bị đổi hạn trả. | Trả 409 nếu `loan.getStatus() != LoanStatus.BORROWED`. |
 
 ---
 
