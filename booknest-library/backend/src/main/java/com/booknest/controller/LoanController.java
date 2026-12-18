@@ -39,6 +39,13 @@ public class LoanController {
     return Map.of("history", loanService.renewalHistory(id));
   }
 
+  @PostMapping("/{id}/return")
+  public Map<String, Loan> returnLoan(@PathVariable Long id, @RequestBody(required = false) JsonNode body) {
+    JsonNode value = body == null ? null : body.get("condition");
+    String condition = value == null || value.isNull() ? "GOOD" : value.isTextual() ? value.textValue() : "";
+    return Map.of("loan", loanService.returnLoan(id, condition));
+  }
+
   @PostMapping("/{id}/pickup")
   public Map<String, Loan> pickUp(@PathVariable Long id) {
     return Map.of("loan", loanService.pickUp(id));

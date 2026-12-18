@@ -1,6 +1,7 @@
 package com.booknest.service;
 
 import com.booknest.dto.CreateLoanRequest;
+import com.booknest.dto.MemberReportRow;
 import com.booknest.exception.ApiException;
 import com.booknest.model.Book;
 import com.booknest.model.Loan;
@@ -17,6 +18,8 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.TreeMap;
+import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -177,6 +180,51 @@ public class LoanService {
     loanRepository.save(loan);
     renewalLogRepository.save(new RenewalLog(id, oldDueDate, newDueDate, extraDays, fine, today));
     return Map.of("loan", loan, "fine", fine, "history", renewalLogRepository.findByLoanIdOrderByIdAsc(id));
+  }
+
+  @Transactional
+  public Loan returnLoan(Long id, String condition) {
+    if (!condition.equals("GOOD") && !condition.equals("MINOR_DAMAGE")) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "condition must be GOOD or MINOR_DAMAGE");
+    }
+    Loan loan = findLoan(id);
+    requireStatus(loan, LoanStatus.BORROWED);
+    LocalDate today = getToday();
+    int late = lateDays(loan.getDueDate(), today);
+    boolean damaged = condition.equals("MINOR_DAMAGE");
+    Member member = loan.getMember();
+    int change = late == 0 ? (damaged ? 0 : 10) : late <= 3 ? 0 : -Math.min(10, member.getPoints());
+
+    loan.setLateFine(lateFine(late, loan.getBook().getDailyFine(), loan.getBook().getPrice()));
+    loan.setDamageFee(damaged ? (int) (loan.getBook().getPrice() * 20L / 100) : 0);
+    loan.setPointsChange(change);
+    loan.setReturnCondition(condition);
+    loan.setReturnedDate(today);
+    loan.setStatus(LoanStatus.RETURNED);
+    member.setPoints(member.getPoints() + change);
+    memberRepository.save(member);
+    loanRepository.save(loan);
+    return loan;
+  }
+
+  public List<MemberReportRow> memberReport(String rawFrom, String rawTo) {
+    LocalDate from = parseStrictDate(rawFrom, "from");
+    LocalDate to = parseStrictDate(rawTo, "to");
+    if (from.isAfter(to)) throw new ApiException(HttpStatus.BAD_REQUEST, "from must not be after to");
+
+    Map<Long, List<Loan>> byMember = loanRepository.findAllByOrderByIdAsc().stream()
+        .filter(l -> l.getStatus() == LoanStatus.RETURNED && l.getReturnedDate() != null)
+        .filter(l -> !l.getReturnedDate().isBefore(from) && !l.getReturnedDate().isAfter(to))
+        .collect(Collectors.groupingBy(l -> l.getMember().getId(), TreeMap::new, Collectors.toList()));
+
+    return byMember.entrySet().stream()
+        .map(e -> new MemberReportRow(
+            e.getKey(),
+            e.getValue().get(0).getMember().getFullName(),
+            e.getValue().size(),
+            (int) e.getValue().stream().filter(l -> l.getReturnedDate().isAfter(l.getDueDate())).count(),
+            e.getValue().stream().mapToLong(l -> (long) l.getRenewalFine() + l.getLateFine()).sum()))
+        .toList();
   }
 
   public Loan createLoan(CreateLoanRequest request) {
