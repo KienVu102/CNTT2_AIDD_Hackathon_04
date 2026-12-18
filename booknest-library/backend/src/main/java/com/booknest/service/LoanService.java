@@ -6,13 +6,17 @@ import com.booknest.model.Book;
 import com.booknest.model.Loan;
 import com.booknest.model.LoanStatus;
 import com.booknest.model.Member;
+import com.booknest.model.RenewalLog;
 import com.booknest.repository.BookRepository;
 import com.booknest.repository.LoanRepository;
 import com.booknest.repository.MemberRepository;
+import com.booknest.repository.RenewalLogRepository;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -27,16 +31,19 @@ public class LoanService {
   private final LoanRepository loanRepository;
   private final BookRepository bookRepository;
   private final MemberRepository memberRepository;
+  private final RenewalLogRepository renewalLogRepository;
   private final String configuredToday;
 
   public LoanService(
       LoanRepository loanRepository,
       BookRepository bookRepository,
       MemberRepository memberRepository,
+      RenewalLogRepository renewalLogRepository,
       @Value("${booknest.today:2026-12-22}") String configuredToday) {
     this.loanRepository = loanRepository;
     this.bookRepository = bookRepository;
     this.memberRepository = memberRepository;
+    this.renewalLogRepository = renewalLogRepository;
     this.configuredToday = configuredToday;
   }
 
@@ -125,6 +132,51 @@ public class LoanService {
     }
     loan.setStatus(LoanStatus.BORROWED);
     return loanRepository.save(loan);
+  }
+
+  static int lateDays(LocalDate dueDate, LocalDate today) {
+    return (int) Math.max(0, ChronoUnit.DAYS.between(dueDate, today));
+  }
+
+  static int lateFine(int days, int dailyFine, int price) {
+    long units = Math.min(days, 3) + 2L * Math.max(days - 3, 0);
+    return (int) Math.min(units * dailyFine, price);
+  }
+
+  public List<RenewalLog> renewalHistory(Long id) {
+    findLoan(id);
+    return renewalLogRepository.findByLoanIdOrderByIdAsc(id);
+  }
+
+  @Transactional
+  public Map<String, Object> renew(Long id, Integer extraDays) {
+    if (extraDays == null || extraDays < 1 || extraDays > 7) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "extraDays must be an integer from 1 to 7");
+    }
+    Loan loan = findLoan(id);
+    requireStatus(loan, LoanStatus.BORROWED);
+    LocalDate today = getToday();
+    LocalDate oldDueDate = loan.getDueDate();
+    int late = lateDays(oldDueDate, today);
+    if (late > 5) throw new ApiException(HttpStatus.CONFLICT, "Loan is more than 5 days overdue");
+    if (loan.getRenewalCount() >= 2) throw new ApiException(HttpStatus.CONFLICT, "Loan was already renewed twice");
+    Long memberId = loan.getMember().getId();
+    int usedDays = loanRepository.findAllByOrderByIdAsc().stream()
+        .filter(l -> l.getStatus() == LoanStatus.BORROWED && l.getMember().getId().equals(memberId))
+        .mapToInt(Loan::getRenewedDays)
+        .sum();
+    if (usedDays + extraDays > 10) {
+      throw new ApiException(HttpStatus.CONFLICT, "Member renewal quota of 10 days exceeded");
+    }
+    int fine = lateFine(late, loan.getBook().getDailyFine(), loan.getBook().getPrice());
+    LocalDate newDueDate = (late > 0 ? today : oldDueDate).plusDays(extraDays);
+    loan.setDueDate(newDueDate);
+    loan.setRenewalCount(loan.getRenewalCount() + 1);
+    loan.setRenewedDays(loan.getRenewedDays() + extraDays);
+    loan.setRenewalFine(loan.getRenewalFine() + fine);
+    loanRepository.save(loan);
+    renewalLogRepository.save(new RenewalLog(id, oldDueDate, newDueDate, extraDays, fine, today));
+    return Map.of("loan", loan, "fine", fine, "history", renewalLogRepository.findByLoanIdOrderByIdAsc(id));
   }
 
   public Loan createLoan(CreateLoanRequest request) {

@@ -2,6 +2,7 @@ package com.booknest.controller;
 
 import com.booknest.dto.CreateLoanRequest;
 import com.booknest.model.Loan;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.booknest.service.LoanService;
 import java.util.List;
 import java.util.Map;
@@ -24,6 +25,18 @@ public class LoanController {
       @RequestParam(required = false) String keyword,
       @RequestParam(required = false) String memberId) {
     return Map.of("loans", loanService.listLoans(status, keyword, memberId));
+  }
+
+  @PostMapping("/{id}/renew")
+  public Map<String, Object> renew(@PathVariable Long id, @RequestBody(required = false) JsonNode body) {
+    JsonNode value = body == null ? null : body.get("extraDays");
+    boolean whole = value != null && value.isIntegralNumber() && value.canConvertToInt();
+    return loanService.renew(id, whole ? value.intValue() : null);
+  }
+
+  @GetMapping("/{id}/renewals")
+  public Map<String, Object> renewals(@PathVariable Long id) {
+    return Map.of("history", loanService.renewalHistory(id));
   }
 
   @PostMapping("/{id}/pickup")
